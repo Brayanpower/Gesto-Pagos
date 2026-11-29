@@ -21,7 +21,6 @@ import com.proyecto.servicios.security.AuthenticatedUserService;
 import jakarta.persistence.EntityManager;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -40,12 +39,6 @@ import java.util.Optional;
 
 @Component
 @Slf4j
-@ConditionalOnBean({
-        UsuarioRepository.class,
-        ClienteRepository.class,
-        DomicilioClienteRepository.class,
-        CuentaRepository.class
-})
 @ConditionalOnProperty(name = "app.demo.cliente.bootstrap.enabled", havingValue = "true")
 public class DemoClienteBootstrapInitializer {
 

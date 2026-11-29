@@ -34,7 +34,8 @@ import java.util.List;
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    private static final String DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:8080";
+    private static final String DEFAULT_ALLOWED_ORIGINS =
+            "https://gestopago-web.web.app,https://gestopago-web.firebaseapp.com,http://localhost:3000,http://localhost:8080";
     private static final String CSP_API_STRICT = "default-src 'none'; frame-ancestors 'none'";
     private static final String CSP_SWAGGER_UI =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'";
@@ -45,7 +46,7 @@ public class SecurityConfig {
     private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
     private final JwtAccessDeniedHandler jwtAccessDeniedHandler;
 
-    @Value("${app.cors.allowed-origins:http://localhost:3000,http://localhost:8080}")
+    @Value("${app.cors.allowed-origins:https://gestopago-web.web.app,https://gestopago-web.firebaseapp.com,http://localhost:3000,http://localhost:8080}")
     private String allowedOrigins = DEFAULT_ALLOWED_ORIGINS;
 
     @Value("${app.security.swagger-public:false}")
@@ -160,6 +161,12 @@ public class SecurityConfig {
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
                 .toList();
-        return origins.isEmpty() ? List.of("http://localhost:3000", "http://localhost:8080") : origins;
+        return origins.isEmpty()
+                ? List.of(
+                        "https://gestopago-web.web.app",
+                        "https://gestopago-web.firebaseapp.com",
+                        "http://localhost:3000",
+                        "http://localhost:8080")
+                : origins;
     }
 }

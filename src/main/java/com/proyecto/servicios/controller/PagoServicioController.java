@@ -2,6 +2,7 @@ package com.proyecto.servicios.controller;
 
 import com.proyecto.servicios.entity.gestopago.EstatusTransaccion;
 import com.proyecto.servicios.exception.ReglaNegocioException;
+import com.proyecto.servicios.model.GenericResponse;
 import com.proyecto.servicios.model.PageResponse;
 import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.HistorialCompraResponse;
 import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.PagoServicioResponse;
@@ -44,6 +45,20 @@ public class PagoServicioController {
 
     public PagoServicioController(PagoServicioService pagoServicioService) {
         this.pagoServicioService = pagoServicioService;
+    }
+
+    @PostMapping(value = "/pagos/otp-correo", produces = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasRole('CLIENTE')")
+    @Operation(
+            summary = "Solicitar código OTP por correo para autorizar compra",
+            description = "Genera y envía un código temporal de 6 dígitos al correo del cliente para autorizar un pago o recarga."
+    )
+    public ResponseEntity<GenericResponse> solicitarOtpCorreoCompra() {
+        pagoServicioService.solicitarOtpCorreoCompra();
+        GenericResponse resp = new GenericResponse();
+        resp.setCodigo(0);
+        resp.setMensaje("Código de autorización enviado a tu correo electrónico.");
+        return ResponseEntity.ok(resp);
     }
 
     @PostMapping(

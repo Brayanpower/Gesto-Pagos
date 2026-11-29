@@ -7,6 +7,7 @@ import com.proyecto.servicios.exception.ReglaNegocioException;
 import com.proyecto.servicios.exception.ResourceNotFoundException;
 import com.proyecto.servicios.exception.UsuarioNotFoundException;
 import com.proyecto.servicios.mapper.UsuarioMapper;
+import com.proyecto.servicios.model.seguridad.CambiarPasswordRequest;
 import com.proyecto.servicios.model.seguridad.ClientMetadata;
 import com.proyecto.servicios.model.seguridad.UsuarioActualizacionRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioBusquedaRequest;
@@ -24,15 +25,18 @@ import jakarta.persistence.criteria.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 @Service
@@ -280,6 +284,112 @@ public class UsuarioServiceImpl implements UsuarioService {
         return construirResponse(
                 guardado,
                 "TOTP restablecido; el usuario debera reconfigurar Google Authenticator en su proximo inicio de sesion");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void cambiarMiPassword(CambiarPasswordRequest request) {
+        Authentication autenticacion = SecurityContextHolder.getContext().getAuthentication();
+        if (autenticacion == null || !autenticacion.isAuthenticated() || autenticacion.getName() == null) {
+            throw new AccessDeniedException("Debe iniciar sesion para cambiar su contrasena.");
+        }
+        String correo = autenticacion.getName().trim().toLowerCase();
+        Usuario usuario = usuarioRepository.findByCorreo(correo)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario autenticado no encontrado."));
+        if (!usuario.isActivo()) {
+            throw new AccessDeniedException("La cuenta de usuario no se encuentra activa.");
+        }
+        if (!passwordEncoder.matches(request.getPasswordActual(), usuario.getPasswordHash())) {
+            throw new ReglaNegocioException("La contrasena actual es incorrecta.");
+        }
+        if (passwordEncoder.matches(request.getNuevaPassword(), usuario.getPasswordHash())) {
+            throw new ReglaNegocioException("La nueva contrasena debe ser diferente a la actual.");
+        }
+
+        usuario.setPasswordHash(passwordEncoder.encode(request.getNuevaPassword()));
+        usuarioRepository.save(usuario);
+        log.info("Contrasena actualizada por el propio usuario ID {}", usuario.getId());
+
+        if (emailNotificationService != null) {
+            String nombre = usuario.getCliente() != null && usuario.getCliente().getNombre() != null
+                    ? usuario.getCliente().getNombre()
+                    : usuario.getCorreo();
+            emailNotificationService.enviarAlertaSeguridad(
+                    usuario.getCorreo(),
+                    nombre,
+                    "Cambio de contraseña",
+                    "Actualizaste tu contraseña de acceso correctamente.",
+                    ClientMetadata.desconocido(),
+                    LocalDateTime.now(ZoneId.systemDefault()));
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public UsuarioResponse generarPasswordTemporalPorCliente(Long clienteId) {
+        Usuario usuario = usuarioRepository.findByClienteId(clienteId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "No se encontro usuario de acceso para el cliente ID: " + clienteId));
+        if (!AuthenticatedUserService.ROLE_CLIENTE.equalsIgnoreCase(usuario.getRol())) {
+            throw new ReglaNegocioException("Solo se puede generar contrasena temporal para clientes.");
+        }
+
+        String passwordTemporal = generarPasswordTemporalSegura();
+        usuario.setPasswordHash(passwordEncoder.encode(passwordTemporal));
+        usuario.setIntentosFallidos(0);
+        usuario.setBloqueadoHasta(null);
+        usuario.incrementarTokenVersion();
+
+        Usuario guardado = usuarioRepository.save(usuario);
+        refreshTokenRepository.revocarTodosPorUsuarioId(usuario.getId());
+
+        if (emailNotificationService == null) {
+            throw new ReglaNegocioException("El servicio de correo no esta disponible para enviar la contrasena temporal.");
+        }
+        String nombre = guardado.getCliente() != null && guardado.getCliente().getNombre() != null
+                ? guardado.getCliente().getNombre()
+                : guardado.getCorreo();
+        emailNotificationService.enviarPasswordTemporal(guardado.getCorreo(), nombre, passwordTemporal);
+        log.info("Contrasena temporal generada y enviada por administrador al cliente ID {}", clienteId);
+
+        return construirResponse(
+                guardado,
+                "Contraseña temporal generada y enviada al correo del cliente.");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public UsuarioResponse resetearTotpPorCliente(Long clienteId) {
+        Usuario usuario = usuarioRepository.findByClienteId(clienteId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "No se encontro usuario de acceso para el cliente ID: " + clienteId));
+        return resetearTotp(usuario.getId());
+    }
+
+    private static final String TEMP_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    private static final String TEMP_LOWER = "abcdefghijkmnopqrstuvwxyz";
+    private static final String TEMP_DIGITS = "23456789";
+    private static final String TEMP_SPECIAL = "@$!%*?&._-";
+    private static final String TEMP_ALL = TEMP_UPPER + TEMP_LOWER + TEMP_DIGITS + TEMP_SPECIAL;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    private String generarPasswordTemporalSegura() {
+        List<Character> chars = new ArrayList<>(12);
+        for (int i = 0; i < 2; i++) {
+            chars.add(TEMP_UPPER.charAt(SECURE_RANDOM.nextInt(TEMP_UPPER.length())));
+            chars.add(TEMP_LOWER.charAt(SECURE_RANDOM.nextInt(TEMP_LOWER.length())));
+            chars.add(TEMP_DIGITS.charAt(SECURE_RANDOM.nextInt(TEMP_DIGITS.length())));
+            chars.add(TEMP_SPECIAL.charAt(SECURE_RANDOM.nextInt(TEMP_SPECIAL.length())));
+        }
+        while (chars.size() < 12) {
+            chars.add(TEMP_ALL.charAt(SECURE_RANDOM.nextInt(TEMP_ALL.length())));
+        }
+        Collections.shuffle(chars, SECURE_RANDOM);
+        StringBuilder sb = new StringBuilder(chars.size());
+        for (char c : chars) {
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private UsuarioResponse construirResponse(Usuario usuario, String mensaje) {
