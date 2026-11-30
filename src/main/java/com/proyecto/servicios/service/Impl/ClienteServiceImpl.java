@@ -179,7 +179,9 @@ public class ClienteServiceImpl implements ClienteService {
         log.info("Paso 2/4 exitoso: Domicilio persistido con ID {}", domicilioGuardado.getId());
 
         // 6. Paso 3: Crear Cuenta de Ahorro unica inicial (Estatus PENDIENTE_REVISION para onboarding)
-        BigDecimal saldoInicial = (request.getSaldoInicial() != null) ? request.getSaldoInicial() : BigDecimal.ZERO;
+        BigDecimal saldoInicial = (request.getSaldoInicial() != null)
+                ? request.getSaldoInicial()
+                : new BigDecimal("100.00");
         String numeroCuenta = generarNumeroCuentaUnico();
 
         Cuenta cuenta = new Cuenta();

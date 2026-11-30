@@ -285,7 +285,7 @@ public class GlobalExceptionHandler {
         log.error("Error de comunicacion previa con proveedor externo: {}", LogSanitizer.sanitize(ex.getMessage()));
         GenericResponse response = new GenericResponse();
         response.setCodigo(HttpStatus.BAD_GATEWAY.value());
-        response.setMensaje(ex.getMessage());
+        response.setMensaje("Operación rechazada");
         return new ResponseEntity<>(response, HttpStatus.BAD_GATEWAY);
     }
 

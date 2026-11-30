@@ -1,5 +1,6 @@
 package com.proyecto.servicios.service.Impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.proyecto.servicios.entity.cuentas.EstatusCuenta;
 import com.proyecto.servicios.exception.ReglaNegocioException;
 import com.proyecto.servicios.model.notificacion.ComprobantePagoEmailData;
@@ -19,6 +20,10 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Properties;
@@ -31,8 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -45,12 +52,16 @@ class EmailNotificationServiceTest {
     @Mock
     private JavaMailSender javaMailSender;
 
+    @Mock
+    private HttpClient httpClient;
+
     private EmailNotificationService service;
 
     @BeforeEach
     void setUp() {
-        service = new EmailNotificationService(mailSenderProvider);
+        service = new EmailNotificationService(mailSenderProvider, httpClient, new ObjectMapper());
         ReflectionTestUtils.setField(service, "mailEnabled", true);
+        ReflectionTestUtils.setField(service, "mailProvider", "AUTO");
         ReflectionTestUtils.setField(service, "smtpHost", "smtp.gmail.com");
         ReflectionTestUtils.setField(service, "smtpUsername", "remitente@gmail.com");
         ReflectionTestUtils.setField(service, "smtpPassword", "app-password");
@@ -175,6 +186,60 @@ class EmailNotificationServiceTest {
     @DisplayName("Ante fallo MailSendException, OTP sincrono lanza ReglaNegocioException y notificacion asincrona lo absorbe")
     void falloEnvioSmtp_otpLanzaYNotificacionAbsorbe() {
         doThrow(new MailSendException("SMTP caido")).when(javaMailSender).send(any(MimeMessage.class));
+
+        assertThrows(ReglaNegocioException.class,
+                () -> service.enviarCodigoOtpCorreo("cliente@banco.com", "Juan", "123456", 5L, "Login"));
+
+        assertDoesNotThrow(() -> service.enviarNotificacionDictamenCuenta(
+                "cliente@banco.com", "Juan", "1234567890", EstatusCuenta.ACTIVA, "Ok"));
+    }
+
+    @Test
+    @DisplayName("En modo AUTO con BREVO_API_KEY envia via API HTTPS 443 de Brevo sin usar SMTP")
+    @SuppressWarnings("unchecked")
+    void brevoHttps_enviaPorPuerto443SinSmtp() throws Exception {
+        ReflectionTestUtils.setField(service, "brevoApiKey", "xkeysib-test-123");
+        HttpResponse<String> okResp = mock(HttpResponse.class);
+        when(okResp.statusCode()).thenReturn(201);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(okResp);
+
+        service.enviarCodigoOtpCorreo("cliente@banco.com", "Juan", "998877", 5L, "Login");
+
+        ArgumentCaptor<HttpRequest> reqCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).send(reqCaptor.capture(), any(HttpResponse.BodyHandler.class));
+        HttpRequest sent = reqCaptor.getValue();
+        assertEquals(URI.create("https://api.brevo.com/v3/smtp/email"), sent.uri());
+        assertEquals("xkeysib-test-123", sent.headers().firstValue("api-key").orElse(null));
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
+    @DisplayName("En modo AUTO con RESEND_API_KEY envia via API HTTPS 443 de Resend con Bearer sin usar SMTP")
+    @SuppressWarnings("unchecked")
+    void resendHttps_enviaPorPuerto443SinSmtp() throws Exception {
+        ReflectionTestUtils.setField(service, "resendApiKey", "re_test_123");
+        HttpResponse<String> okResp = mock(HttpResponse.class);
+        when(okResp.statusCode()).thenReturn(200);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(okResp);
+
+        service.enviarCodigoOtpCorreo("cliente@banco.com", "Juan", "112233", 5L, "Login");
+
+        ArgumentCaptor<HttpRequest> reqCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).send(reqCaptor.capture(), any(HttpResponse.BodyHandler.class));
+        HttpRequest sent = reqCaptor.getValue();
+        assertEquals(URI.create("https://api.resend.com/emails"), sent.uri());
+        assertEquals("Bearer re_test_123", sent.headers().firstValue("Authorization").orElse(null));
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
+    @DisplayName("Si Brevo devuelve HTTP 401/500, OTP sincrono lanza ReglaNegocioException y notificacion asincrona lo absorbe")
+    @SuppressWarnings("unchecked")
+    void brevoErrorHttp_otpLanzaYNotificacionAbsorbe() throws Exception {
+        ReflectionTestUtils.setField(service, "brevoApiKey", "xkeysib-bad");
+        HttpResponse<String> errResp = mock(HttpResponse.class);
+        when(errResp.statusCode()).thenReturn(401);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(errResp);
 
         assertThrows(ReglaNegocioException.class,
                 () -> service.enviarCodigoOtpCorreo("cliente@banco.com", "Juan", "123456", 5L, "Login"));

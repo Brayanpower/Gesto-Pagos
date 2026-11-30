@@ -80,8 +80,8 @@ public class ClienteController {
     }
 
     @PutMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
-    @PreAuthorize("hasAnyRole('ADMIN', 'CLIENTE')")
-    @Operation(summary = "Actualizar cliente", description = "Actualiza datos permitidos del cliente (ADMIN o el propio cliente titular)")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Actualizar cliente (Solo ADMIN)", description = "Actualiza datos permitidos del cliente (exclusivo de ROLE_ADMIN)")
     @SecurityRequirement(name = "BearerAuth")
     public ResponseEntity<ClienteResponse> actualizarCliente(
             @PathVariable("id") Long id,

@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -140,6 +141,11 @@ public class CuentaServiceImpl implements CuentaService {
 
         cuenta.setEstatus(request.getEstatus());
         cuenta.setRevisadoPor(admin.getCorreo());
+        if (request.getSaldo() != null) {
+            cuenta.setSaldo(request.getSaldo().setScale(2, RoundingMode.HALF_UP));
+            log.info("Saldo actualizado por admin {} para cuenta {} a {}",
+                    admin.getCorreo(), numeroCuenta, cuenta.getSaldo());
+        }
         if (request.getObservacionRevision() != null) {
             String obs = request.getObservacionRevision().trim();
             cuenta.setObservacionRevision(obs.isEmpty() ? null : obs);

@@ -1,5 +1,7 @@
 package com.proyecto.servicios.controller;
 
+import com.proyecto.servicios.model.GenericResponse;
+import com.proyecto.servicios.model.seguridad.CambiarPasswordRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioActualizacionRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioBusquedaRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioBusquedaResponse;
@@ -33,6 +35,29 @@ public class UsuarioController {
 
     public UsuarioController(UsuarioService usuarioService) {
         this.usuarioService = usuarioService;
+    }
+
+    @PutMapping(value = "/mi-password", produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasAnyRole('CLIENTE', 'ADMIN')")
+    @Operation(summary = "Cambiar mi propia contraseña", description = "Permite al usuario autenticado cambiar únicamente su propia contraseña validando su contraseña actual")
+    public ResponseEntity<GenericResponse> cambiarMiPassword(@Valid @RequestBody CambiarPasswordRequest request) {
+        usuarioService.cambiarMiPassword(request);
+        GenericResponse response = new GenericResponse();
+        response.setCodigo(0);
+        response.setMensaje("Contraseña actualizada correctamente.");
+        return new ResponseEntity<>(response, HttpStatus.OK);
+    }
+
+    @PostMapping(value = "/cliente/{clienteId}/password-temporal", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Generar contraseña temporal para cliente (Solo ADMIN)", description = "Genera una contraseña temporal aleatoria y la envía al correo del cliente, cerrando sus sesiones activas")
+    public ResponseEntity<UsuarioResponse> generarPasswordTemporalPorCliente(@PathVariable("clienteId") Long clienteId) {
+        return new ResponseEntity<>(usuarioService.generarPasswordTemporalPorCliente(clienteId), HttpStatus.OK);
+    }
+
+    @PostMapping(value = "/cliente/{clienteId}/reset-totp", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Restablecer 2FA TOTP de un cliente (Solo ADMIN)", description = "Elimina el secreto TOTP actual de un cliente por clienteId para que vuelva a vincular su autenticador")
+    public ResponseEntity<UsuarioResponse> resetearTotpPorCliente(@PathVariable("clienteId") Long clienteId) {
+        return new ResponseEntity<>(usuarioService.resetearTotpPorCliente(clienteId), HttpStatus.OK);
     }
 
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)

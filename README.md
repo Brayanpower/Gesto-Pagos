@@ -53,7 +53,9 @@ src/main/java/com/proyecto/servicios/
    - **Obligatorias**: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` (mínimo 32 bytes), `APP_CRYPTO_KEY` (32 bytes Base64), `APP_CRYPTO_IV` (16 bytes Base64).
    - **GestoPago**: `GESTOPAGO_URL`, `GESTOPAGO_ID_DISTRIBUIDOR`, `GESTOPAGO_CODIGO_DISPOSITIVO`, `GESTOPAGO_PASSWORD`, `GESTOPAGO_API_KEY` (o `GESTOPAGO_BEARER_TOKEN`).
    - **MongoDB**: `MONGODB_URI`.
-   - **Correo SMTP y OTP por email**: `SMTP_HOST`, `SMTP_PORT` (`465`), `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_SSL_ENABLE` (`true`), `SMTP_STARTTLS_ENABLE` (`false`), `MAIL_ENABLED` (`true`), `AUTH_EMAIL_OTP_MINUTES` (`5`), `AUTH_EMAIL_OTP_COOLDOWN_SECONDS` (`60`).
+   - **Correo SMTP / HTTPS (Render Free) y OTP por email**:
+     - En local o Render de pago (SMTP 465): `SMTP_HOST`, `SMTP_PORT` (`465`), `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_SSL_ENABLE` (`true`), `SMTP_STARTTLS_ENABLE` (`false`), `MAIL_ENABLED` (`true`), `AUTH_EMAIL_OTP_MINUTES` (`5`), `AUTH_EMAIL_OTP_COOLDOWN_SECONDS` (`60`).
+     - En **Render Free** los puertos salientes SMTP (`25`, `465`, `587`) están bloqueados; configurar `BREVO_API_KEY` (o `RESEND_API_KEY`) junto con `SMTP_FROM` y `MAIL_PROVIDER=AUTO` para enviar por API HTTPS (puerto `443`) automáticamente.
    - **Desarrollo local**: `SWAGGER_ENABLED=true`, `SWAGGER_PUBLIC=true`, `APP_CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8080`.
 2. Cargar variables y ejecutar:
    ```bash

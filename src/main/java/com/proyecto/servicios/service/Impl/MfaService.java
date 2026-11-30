@@ -153,6 +153,104 @@ public class MfaService {
     }
 
     /**
+     * Genera y almacena un codigo OTP de 6 digitos por correo para autorizar una compra de servicio (step-up MFA).
+     */
+    @Transactional(noRollbackFor = ReglaNegocioException.class)
+    public EmailOtpIssueResult generarOtpCorreoCompra(Usuario usuario) {
+        if (usuario == null || usuario.getId() == null) {
+            throw new IllegalArgumentException("El usuario es obligatorio para solicitar OTP de compra");
+        }
+
+        LocalDateTime now = LocalDateTime.now(ZoneId.systemDefault());
+        long cooldown = Math.max(1L, emailOtpCooldownSeconds);
+        Optional<MfaChallenge> recienteOpt = mfaChallengeRepository
+                .findTopByUsuarioIdAndTipoAndConsumidoFalseOrderByFechaCreacionDesc(
+                        usuario.getId(), TipoDesafioMfa.PAYMENT_OTP);
+        if (recienteOpt.isPresent()
+                && recienteOpt.get().getEmailOtpEnviadoEn() != null
+                && recienteOpt.get().getEmailOtpEnviadoEn().plusSeconds(cooldown).isAfter(now)) {
+            throw new ReglaNegocioException("Debe esperar unos segundos antes de solicitar un nuevo codigo por correo.");
+        }
+
+        mfaChallengeRepository.invalidarActivosPorUsuarioIdYTipo(usuario.getId(), TipoDesafioMfa.PAYMENT_OTP);
+
+        long vigencia = Math.max(1L, emailOtpExpirationMinutes);
+        String codigoOtp = generarCodigoOtpSeisDigitos();
+        MfaChallenge challenge = construirChallenge(
+                usuario,
+                sha256Hex(UUID.randomUUID().toString()),
+                TipoDesafioMfa.PAYMENT_OTP,
+                ClientMetadata.desconocido());
+        challenge.setExpiraEn(now.plusMinutes(vigencia));
+        challenge.setEmailOtpHash(sha256Hex(codigoOtp));
+        challenge.setEmailOtpExpiraEn(now.plusMinutes(vigencia));
+        challenge.setEmailOtpEnviadoEn(now);
+        mfaChallengeRepository.save(challenge);
+
+        return new EmailOtpIssueResult(usuario, codigoOtp, vigencia);
+    }
+
+    /**
+     * Valida el segundo factor (TOTP de Google Authenticator o OTP temporal por correo) previo a ejecutar una compra.
+     */
+    @Transactional(noRollbackFor = ReglaNegocioException.class)
+    public void validarOtpCompra(Usuario usuario, String canalValidacion, String codigo) {
+        if (usuario == null || usuario.getId() == null) {
+            throw new ReglaNegocioException("Usuario invalido para autorizar la compra.");
+        }
+        String codigoLimpio = codigo == null ? "" : codigo.trim();
+        if (!codigoLimpio.matches("^\\d{6}$")) {
+            throw new ReglaNegocioException("Ingresa un codigo de verificacion valido de 6 digitos.");
+        }
+
+        String canal = (canalValidacion == null || canalValidacion.isBlank())
+                ? "TOTP"
+                : canalValidacion.trim().toUpperCase(Locale.ROOT);
+
+        if ("EMAIL".equals(canal)) {
+            MfaChallenge challenge = mfaChallengeRepository
+                    .findTopByUsuarioIdAndTipoAndConsumidoFalseOrderByFechaCreacionDesc(
+                            usuario.getId(), TipoDesafioMfa.PAYMENT_OTP)
+                    .orElseThrow(() -> new ReglaNegocioException(
+                            "Codigo de verificacion por correo invalido o expirado. Solicita uno nuevo."));
+
+            LocalDateTime now = LocalDateTime.now(ZoneId.systemDefault());
+            int limiteIntentos = Math.max(1, maxAttempts);
+            int intentosActuales = challenge.getIntentos() == null ? 0 : challenge.getIntentos();
+            if (!esDesafioVigente(challenge, now, intentosActuales, limiteIntentos)
+                    || !esOtpCorreoVigente(challenge, now)) {
+                throw new ReglaNegocioException(
+                        "Codigo de verificacion por correo invalido o expirado. Solicita uno nuevo.");
+            }
+            if (!coincideOtpCorreo(codigoLimpio, challenge.getEmailOtpHash())) {
+                registrarIntentoFallidoChallenge(challenge, intentosActuales, limiteIntentos);
+                throw new ReglaNegocioException("Codigo de verificacion por correo incorrecto.");
+            }
+            challenge.setConsumido(true);
+            challenge.setEmailOtpHash(null);
+            mfaChallengeRepository.save(challenge);
+            return;
+        }
+
+        if ("TOTP".equals(canal)) {
+            if (!usuario.isTotpHabilitado()) {
+                throw new ReglaNegocioException(
+                        "Google Authenticator no esta configurado en tu cuenta. Usa validacion por correo.");
+            }
+            String secret = descifrarSecretoTotp(usuario.getTotpSecretEnc());
+            Optional<Long> pasoValido = verificarPasoTotp(secret, codigoLimpio, usuario.getTotpUltimoPaso());
+            if (pasoValido.isEmpty()) {
+                throw new ReglaNegocioException("Codigo de Google Authenticator invalido o expirado.");
+            }
+            usuario.setTotpUltimoPaso(pasoValido.get());
+            usuarioRepository.save(usuario);
+            return;
+        }
+
+        throw new ReglaNegocioException("Canal de validacion no soportado. Usa TOTP o EMAIL.");
+    }
+
+    /**
      * Inicia un desafio exclusivo de recuperacion de acceso 2FA mediante codigo OTP por correo.
      */
     @Transactional
