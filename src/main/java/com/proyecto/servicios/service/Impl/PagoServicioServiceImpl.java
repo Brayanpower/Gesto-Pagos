@@ -20,6 +20,7 @@ import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.PagoServicioRespon
 import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.ReservaSaldoCommand;
 import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.SendTx;
 import com.proyecto.servicios.model.gestopago.GestoPagoSendTx.SendTxRequest;
+import com.proyecto.servicios.model.notificacion.ComprobantePagoEmailData;
 import com.proyecto.servicios.repositorys.cuentas.CuentaRepository;
 import com.proyecto.servicios.repositorys.gestopago.TransaccionServicioRepository;
 import com.proyecto.servicios.security.AuthenticatedUserService;
@@ -28,6 +29,7 @@ import com.proyecto.servicios.service.GestoPagoSendTxService;
 import com.proyecto.servicios.service.PagoServicioService;
 import jakarta.persistence.criteria.Predicate;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -71,6 +73,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
     private final TransaccionServicioRepository transaccionRepository;
     private final CuentaRepository cuentaRepository;
     private final AuthenticatedUserService authenticatedUserService;
+    private final EmailNotificationService emailNotificationService;
+    private final MfaService mfaService;
 
     @Value("${gestopago.tx.unidad:GPS83-TPV-17}")
     private String unidadDistribuidor;
@@ -90,19 +94,67 @@ public class PagoServicioServiceImpl implements PagoServicioService {
     @Value("${gestopago.tx.conciliacion.en-proceso-timeout-minutes:3}")
     private long enProcesoTimeoutMinutes = 3L;
 
+    @Value("${gestopago.tx.require-mfa:true}")
+    private boolean requireMfaCompra = true;
+
     public PagoServicioServiceImpl(
             CatalogoService catalogoService,
             TransaccionPersistenceService persistenceService,
             GestoPagoSendTxService gestoPagoSendTxService,
             TransaccionServicioRepository transaccionRepository,
             CuentaRepository cuentaRepository,
-            AuthenticatedUserService authenticatedUserService) {
+            AuthenticatedUserService authenticatedUserService,
+            EmailNotificationService emailNotificationService) {
+        this(
+                catalogoService,
+                persistenceService,
+                gestoPagoSendTxService,
+                transaccionRepository,
+                cuentaRepository,
+                authenticatedUserService,
+                emailNotificationService,
+                null);
+    }
+
+    @Autowired
+    public PagoServicioServiceImpl(
+            CatalogoService catalogoService,
+            TransaccionPersistenceService persistenceService,
+            GestoPagoSendTxService gestoPagoSendTxService,
+            TransaccionServicioRepository transaccionRepository,
+            CuentaRepository cuentaRepository,
+            AuthenticatedUserService authenticatedUserService,
+            EmailNotificationService emailNotificationService,
+            MfaService mfaService) {
         this.catalogoService = catalogoService;
         this.persistenceService = persistenceService;
         this.gestoPagoSendTxService = gestoPagoSendTxService;
         this.transaccionRepository = transaccionRepository;
         this.cuentaRepository = cuentaRepository;
         this.authenticatedUserService = authenticatedUserService;
+        this.emailNotificationService = emailNotificationService;
+        this.mfaService = mfaService;
+    }
+
+    @Override
+    public void solicitarOtpCorreoCompra() {
+        Usuario usuario = authenticatedUserService.obtenerUsuarioAutenticadoActivo();
+        if (!authenticatedUserService.esCliente(usuario)) {
+            throw new AccessDeniedException("Solo un cliente con cuenta de ahorro puede solicitar código de compra.");
+        }
+        Cliente cliente = validarYObtenerClienteActivo(usuario);
+        if (mfaService == null || emailNotificationService == null) {
+            throw new ReglaNegocioException("Servicio de verificación por correo no disponible.");
+        }
+        MfaService.EmailOtpIssueResult otpIssue = mfaService.generarOtpCorreoCompra(usuario);
+        String nombreCompleto = ((cliente.getNombre() != null ? cliente.getNombre() : "")
+                + " " + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+        emailNotificationService.enviarCodigoOtpCorreo(
+                usuario.getCorreo(),
+                nombreCompleto,
+                otpIssue.codigoOtp(),
+                otpIssue.minutosVigencia(),
+                "Autorización de compra de servicio");
     }
 
     @Override
@@ -134,6 +186,14 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         String telefonoEfectivo = validarYResolverTelefono(request.getTelefono(), productoCatalogo, cliente);
         String referenciaEfectiva = validarYResolverReferencia(request.getReferencia(), productoCatalogo);
 
+        // Autorizacion 2FA de la compra (TOTP Google Auth u OTP correo) antes de debitar saldo
+        if (requireMfaCompra && mfaService != null) {
+            mfaService.validarOtpCompra(
+                    usuarioAutenticado,
+                    request.getCanalValidacion(),
+                    request.getCodigoValidacion());
+        }
+
         // Fase 1: Reserva / debito preventivo con bloqueo pesimista de cuenta
         TransaccionServicio tx = persistenceService.reservarYDebitarSaldo(new ReservaSaldoCommand(
                 cliente.getId(),
@@ -154,17 +214,18 @@ public class PagoServicioServiceImpl implements PagoServicioService {
             resultadoProveedor = gestoPagoSendTxService.ejecutarTransaccion(payloadProveedor);
         } catch (ProveedorExternoException ex) {
             // Fallo previo al envio o rechazo HTTP antes de procesar: reversamos el saldo de forma segura
-            persistenceService.reversarCargo(
+            TransaccionServicio rechazada = persistenceService.reversarCargo(
                     tx.getId(),
                     EstatusTransaccion.RECHAZADA,
                     "FALLO_PREVIO",
                     ex.getMessage()
             );
+            notificarCompraRechazada(rechazada, tx, cliente);
             throw ex;
         }
 
         // Fase 3: Tratamiento del resultado y conciliacion ante estados indeterminados
-        return resolverResultadoOperacion(tx, resultadoProveedor);
+        return resolverResultadoOperacion(tx, resultadoProveedor, cliente);
     }
 
     @Override
@@ -340,23 +401,26 @@ public class PagoServicioServiceImpl implements PagoServicioService {
 
     private PagoServicioResponse resolverResultadoOperacion(
             TransaccionServicio tx,
-            GestoPagoTxResult resultado) {
+            GestoPagoTxResult resultado,
+            Cliente cliente) {
 
         if (resultado.getEstado() == EstadoProveedor.APROBADA) {
             TransaccionServicio confirmada = persistenceService.confirmarExito(tx.getId(), resultado);
+            notificarComprobantePagoExitoso(confirmada, cliente);
             return aPagoServicioResponse(confirmada, false);
         }
 
         if (resultado.getEstado() == EstadoProveedor.RECHAZADA_PROVEEDOR) {
-            persistenceService.reversarCargo(
+            TransaccionServicio rechazada = persistenceService.reversarCargo(
                     tx.getId(),
                     EstatusTransaccion.RECHAZADA,
                     resultado.getCodigo(),
                     resultado.getMensaje()
             );
-            throw new OperacionRechazadaProveedorException(
-                    "Operacion rechazada por el proveedor de servicios: " + resultado.getMensaje()
-                            + ". El saldo de su cuenta fue restituido integramente.");
+            notificarCompraRechazada(rechazada, tx, cliente);
+            log.warn("Operacion rechazada por proveedor para upc={} codigo={}",
+                    tx.getUpc(), resultado.getCodigo());
+            throw new OperacionRechazadaProveedorException("Operación rechazada");
         }
 
         // Caso TIMEOUT o estado indeterminado: NO reintentar sendTx.do ni asumir que fallo
@@ -369,9 +433,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 return aPagoServicioResponse(verificada, false);
             }
             if (verificada.getEstatus() == EstatusTransaccion.REVERSADA) {
-                throw new OperacionRechazadaProveedorException(
-                        "Tras conciliar con el proveedor se confirmo que la operacion no fue aplicada. "
-                                + "El saldo de su cuenta fue restituido integramente.");
+                notificarCompraRechazada(verificada, pendiente, cliente);
+                throw new OperacionRechazadaProveedorException("Operación rechazada");
             }
         }
 
@@ -389,7 +452,9 @@ public class PagoServicioServiceImpl implements PagoServicioService {
 
         if (verificacion.getEstado() == EstadoProveedor.APROBADA) {
             log.info("Conciliacion exitosa: proveedor confirmo aplicacion para upc={}", tx.getUpc());
-            return persistenceService.confirmarExito(tx.getId(), verificacion);
+            TransaccionServicio confirmada = persistenceService.confirmarExito(tx.getId(), verificacion);
+            notificarComprobantePagoExitoso(confirmada, null);
+            return confirmada;
         }
 
         if (verificacion.getEstado() == EstadoProveedor.RECHAZADA_PROVEEDOR) {
@@ -588,6 +653,80 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         }
     }
 
+    private void notificarComprobantePagoExitoso(TransaccionServicio confirmada, Cliente clienteOpcional) {
+        if (emailNotificationService == null || confirmada == null) {
+            return;
+        }
+        try {
+            Cliente cliente = clienteOpcional;
+            if (cliente == null && confirmada.getNumeroCuenta() != null) {
+                cliente = cuentaRepository.findWithClienteByNumeroCuenta(confirmada.getNumeroCuenta())
+                        .map(Cuenta::getCliente)
+                        .orElse(null);
+            }
+            if (cliente == null || cliente.getCorreo() == null || cliente.getCorreo().isBlank()) {
+                return;
+            }
+            String nombreCompleto = ((cliente.getNombre() != null ? cliente.getNombre() : "")
+                    + " " + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+            ComprobantePagoEmailData data = new ComprobantePagoEmailData(
+                    confirmada.getUpc(),
+                    confirmada.getNumeroCuenta(),
+                    confirmada.getNombreServicio(),
+                    confirmada.getNombreProducto(),
+                    confirmada.getMonto(),
+                    confirmada.getSaldoPosterior(),
+                    confirmada.getTelefono(),
+                    confirmada.getReferencia(),
+                    confirmada.getFolioProveedor(),
+                    confirmada.getNumAutorizacion(),
+                    confirmada.getFechaCreacion());
+            emailNotificationService.enviarComprobantePagoServicio(cliente.getCorreo(), nombreCompleto, data);
+        } catch (RuntimeException ex) {
+            log.warn("No se pudo despachar comprobante por correo para upc={}: {}",
+                    confirmada.getUpc(), ex.getClass().getSimpleName());
+        }
+    }
+
+    private void notificarCompraRechazada(
+            TransaccionServicio rechazada,
+            TransaccionServicio fallbackTx,
+            Cliente clienteOpcional) {
+        TransaccionServicio refTx = rechazada != null ? rechazada : fallbackTx;
+        if (emailNotificationService == null || refTx == null) {
+            return;
+        }
+        try {
+            Cliente cliente = clienteOpcional;
+            if (cliente == null && refTx.getNumeroCuenta() != null) {
+                cliente = cuentaRepository.findWithClienteByNumeroCuenta(refTx.getNumeroCuenta())
+                        .map(Cuenta::getCliente)
+                        .orElse(null);
+            }
+            if (cliente == null || cliente.getCorreo() == null || cliente.getCorreo().isBlank()) {
+                return;
+            }
+            String nombreCompleto = ((cliente.getNombre() != null ? cliente.getNombre() : "")
+                    + " " + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+            ComprobantePagoEmailData data = new ComprobantePagoEmailData(
+                    refTx.getUpc(),
+                    refTx.getNumeroCuenta(),
+                    refTx.getNombreServicio(),
+                    refTx.getNombreProducto(),
+                    refTx.getMonto(),
+                    refTx.getSaldoPosterior(),
+                    refTx.getTelefono(),
+                    refTx.getReferencia(),
+                    refTx.getFolioProveedor(),
+                    refTx.getNumAutorizacion(),
+                    refTx.getFechaCreacion());
+            emailNotificationService.enviarNotificacionCompraRechazada(cliente.getCorreo(), nombreCompleto, data);
+        } catch (RuntimeException ex) {
+            log.warn("No se pudo despachar notificacion de rechazo por correo para upc={}: {}",
+                    refTx.getUpc(), ex.getClass().getSimpleName());
+        }
+    }
+
     private SendTx construirPayloadProveedor(TransaccionServicio tx) {
         return SendTx.builder()
                 .idServicio(tx.getIdServicio())
@@ -617,7 +756,7 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .estatus(tx.getEstatus())
                 .folioProveedor(tx.getFolioProveedor())
                 .numAutorizacion(tx.getNumAutorizacion())
-                .mensaje(tx.getMensajeProveedor())
+                .mensaje(resolverMensajeCliente(tx))
                 .fechaOperacion(tx.getFechaCreacion())
                 .respuestaIdempotente(idempotente ? Boolean.TRUE : null)
                 .build();
@@ -640,8 +779,16 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .estatus(tx.getEstatus())
                 .folioProveedor(tx.getFolioProveedor())
                 .numAutorizacion(tx.getNumAutorizacion())
-                .mensaje(tx.getMensajeProveedor())
+                .mensaje(resolverMensajeCliente(tx))
                 .fechaOperacion(tx.getFechaCreacion())
                 .build();
+    }
+
+    private String resolverMensajeCliente(TransaccionServicio tx) {
+        if (tx.getEstatus() == EstatusTransaccion.RECHAZADA
+                || tx.getEstatus() == EstatusTransaccion.REVERSADA) {
+            return "Operación rechazada";
+        }
+        return tx.getMensajeProveedor();
     }
 }

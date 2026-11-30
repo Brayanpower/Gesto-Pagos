@@ -5,7 +5,6 @@ import com.proyecto.servicios.repositorys.seguridad.UsuarioRepository;
 import com.proyecto.servicios.security.AuthenticatedUserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -15,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @Slf4j
-@ConditionalOnBean(UsuarioRepository.class)
 @ConditionalOnProperty(name = "app.admin.bootstrap.enabled", havingValue = "true")
 public class AdminBootstrapInitializer {
 

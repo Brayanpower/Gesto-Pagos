@@ -1,5 +1,7 @@
 package com.proyecto.servicios.controller;
 
+import com.proyecto.servicios.model.GenericResponse;
+import com.proyecto.servicios.model.seguridad.CambiarPasswordRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioActualizacionRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioBusquedaRequest;
 import com.proyecto.servicios.model.seguridad.UsuarioBusquedaResponse;
@@ -15,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,6 +35,29 @@ public class UsuarioController {
 
     public UsuarioController(UsuarioService usuarioService) {
         this.usuarioService = usuarioService;
+    }
+
+    @PutMapping(value = "/mi-password", produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasAnyRole('CLIENTE', 'ADMIN')")
+    @Operation(summary = "Cambiar mi propia contraseña", description = "Permite al usuario autenticado cambiar únicamente su propia contraseña validando su contraseña actual")
+    public ResponseEntity<GenericResponse> cambiarMiPassword(@Valid @RequestBody CambiarPasswordRequest request) {
+        usuarioService.cambiarMiPassword(request);
+        GenericResponse response = new GenericResponse();
+        response.setCodigo(0);
+        response.setMensaje("Contraseña actualizada correctamente.");
+        return new ResponseEntity<>(response, HttpStatus.OK);
+    }
+
+    @PostMapping(value = "/cliente/{clienteId}/password-temporal", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Generar contraseña temporal para cliente (Solo ADMIN)", description = "Genera una contraseña temporal aleatoria y la envía al correo del cliente, cerrando sus sesiones activas")
+    public ResponseEntity<UsuarioResponse> generarPasswordTemporalPorCliente(@PathVariable("clienteId") Long clienteId) {
+        return new ResponseEntity<>(usuarioService.generarPasswordTemporalPorCliente(clienteId), HttpStatus.OK);
+    }
+
+    @PostMapping(value = "/cliente/{clienteId}/reset-totp", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Restablecer 2FA TOTP de un cliente (Solo ADMIN)", description = "Elimina el secreto TOTP actual de un cliente por clienteId para que vuelva a vincular su autenticador")
+    public ResponseEntity<UsuarioResponse> resetearTotpPorCliente(@PathVariable("clienteId") Long clienteId) {
+        return new ResponseEntity<>(usuarioService.resetearTotpPorCliente(clienteId), HttpStatus.OK);
     }
 
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -56,5 +82,11 @@ public class UsuarioController {
     @Operation(summary = "Activar o desactivar usuario", description = "Cambia el estado lógico del usuario a partir de su id enviado en el body")
     public ResponseEntity<UsuarioResponse> cambiarEstado(@Valid @RequestBody UsuarioEstadoRequest request) {
         return new ResponseEntity<>(usuarioService.cambiarEstado(request), HttpStatus.OK);
+    }
+
+    @PostMapping(value = "/{id}/reset-totp", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Restablecer 2FA TOTP de un usuario (Solo ADMIN)", description = "Elimina el secreto TOTP actual y códigos de respaldo, cierra sesiones activas y obliga a re-enrolar en el siguiente inicio de sesión")
+    public ResponseEntity<UsuarioResponse> resetearTotp(@PathVariable("id") Long id) {
+        return new ResponseEntity<>(usuarioService.resetearTotp(id), HttpStatus.OK);
     }
 }

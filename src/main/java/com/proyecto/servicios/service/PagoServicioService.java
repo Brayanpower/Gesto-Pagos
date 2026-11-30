@@ -12,6 +12,8 @@ import java.time.LocalDate;
 
 public interface PagoServicioService {
 
+    void solicitarOtpCorreoCompra();
+
     PagoServicioResponse procesarPagoServicio(SendTxRequest request, String headerIdempotencyKey);
 
     PagoServicioResponse consultarTransaccionPorUpc(String upc);

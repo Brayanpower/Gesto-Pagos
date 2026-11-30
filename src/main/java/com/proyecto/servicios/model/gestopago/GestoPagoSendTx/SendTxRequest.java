@@ -57,4 +57,12 @@ public class SendTxRequest {
     @Pattern(regexp = "^[a-zA-Z\\d_\\-]*$", message = "La clave de idempotencia solo permite letras, numeros, guiones y guion bajo")
     @Schema(description = "Clave unica opcional para prevenir cargos duplicados (tambien aceptada via header Idempotency-Key)", example = "recarga-20261030-0001")
     private String claveIdempotencia;
+
+    @Pattern(regexp = "^(?i)(TOTP|EMAIL)$", message = "El canal de validacion debe ser TOTP o EMAIL")
+    @Schema(description = "Canal 2FA usado para autorizar la compra: TOTP (Google Authenticator) o EMAIL", example = "TOTP")
+    private String canalValidacion;
+
+    @Pattern(regexp = "^\\d{6}$", message = "El codigo de verificacion debe tener exactamente 6 digitos")
+    @Schema(description = "Codigo OTP de 6 digitos de Google Authenticator o correo electronico", example = "123456")
+    private String codigoValidacion;
 }

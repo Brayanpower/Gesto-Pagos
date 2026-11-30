@@ -1,0 +1,599 @@
+package com.proyecto.servicios.service.Impl;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.proyecto.servicios.entity.cuentas.EstatusCuenta;
+import com.proyecto.servicios.exception.ReglaNegocioException;
+import com.proyecto.servicios.model.notificacion.ComprobantePagoEmailData;
+import com.proyecto.servicios.model.seguridad.ClientMetadata;
+import com.proyecto.servicios.security.LogSanitizer;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.mail.MailException;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.web.util.HtmlUtils;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+@Service
+@Slf4j
+public class EmailNotificationService {
+
+    private static final DateTimeFormatter FECHA_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
+    private static final String HEADER_BRAND = "ManoLocal · Sistema Bancario y GestoPago";
+    private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(10);
+
+    private enum MailTransport {
+        BREVO,
+        RESEND,
+        SMTP,
+        NONE
+    }
+
+    private final ObjectProvider<JavaMailSender> mailSenderProvider;
+    private final HttpClient httpClient;
+    private final ObjectMapper objectMapper;
+
+    @Value("${app.mail.enabled:true}")
+    private boolean mailEnabled = true;
+
+    @Value("${app.mail.provider:AUTO}")
+    private String mailProvider = "AUTO";
+
+    @Value("${app.mail.from:}")
+    private String mailFrom = "";
+
+    @Value("${app.mail.brevo.api-key:}")
+    private String brevoApiKey = "";
+
+    @Value("${app.mail.brevo.url:https://api.brevo.com/v3/smtp/email}")
+    private String brevoApiUrl = "https://api.brevo.com/v3/smtp/email";
+
+    @Value("${app.mail.resend.api-key:}")
+    private String resendApiKey = "";
+
+    @Value("${app.mail.resend.url:https://api.resend.com/emails}")
+    private String resendApiUrl = "https://api.resend.com/emails";
+
+    @Value("${spring.mail.host:}")
+    private String smtpHost = "";
+
+    @Value("${spring.mail.username:}")
+    private String smtpUsername = "";
+
+    @Value("${spring.mail.password:}")
+    private String smtpPassword = "";
+
+    @Autowired
+    public EmailNotificationService(ObjectProvider<JavaMailSender> mailSenderProvider) {
+        this(
+                mailSenderProvider,
+                HttpClient.newBuilder().connectTimeout(HTTP_TIMEOUT).build(),
+                new ObjectMapper());
+    }
+
+    EmailNotificationService(
+            ObjectProvider<JavaMailSender> mailSenderProvider,
+            HttpClient httpClient,
+            ObjectMapper objectMapper) {
+        this.mailSenderProvider = mailSenderProvider;
+        this.httpClient = httpClient;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * Envia de forma sincrona el codigo OTP temporal de 6 digitos por correo electronico.
+     * Lanza ReglaNegocioException si el servicio SMTP no esta configurado o falla el envio.
+     */
+    public void enviarCodigoOtpCorreo(
+            String destinatario,
+            String nombre,
+            String codigoOtp,
+            long minutosVigencia,
+            String proposito) {
+        String propositoSeguro = esc(hasText(proposito) ? proposito : "Verificacion de acceso 2FA");
+        String nombreSeguro = esc(resolverNombre(nombre));
+        String otpSeguro = esc(codigoOtp);
+        long vigencia = Math.max(1L, minutosVigencia);
+
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Recibimos una solicitud para: <strong>%s</strong>.</p>
+                <div style="margin:20px 0;padding:16px;background:#f4f6f9;border-radius:8px;text-align:center;">
+                  <div style="font-size:12px;color:#555;margin-bottom:6px;">Tu código temporal de un solo uso</div>
+                  <div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">%s</div>
+                  <div style="font-size:12px;color:#6b7280;margin-top:8px;">Vigencia: %d minuto(s). No lo compartas con nadie.</div>
+                </div>
+                <p style="font-size:13px;color:#4b5563;">Si no realizaste esta solicitud, ignora este correo y cambia tu contraseña de inmediato.</p>
+                """.formatted(nombreSeguro, propositoSeguro, otpSeguro, vigencia);
+
+        enviarHtml(
+                destinatario,
+                "Código de verificación 2FA - " + limpiarHeader(hasText(proposito) ? proposito : "Acceso"),
+                envolverPlantilla("Código de verificación", cuerpo),
+                true);
+    }
+
+    /**
+     * Envia por correo los 8 codigos de respaldo emitidos tras completar el primer enrolamiento TOTP.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarCodigosRecuperacion2fa(String destinatario, String nombre, List<String> codigos) {
+        if (codigos == null || codigos.isEmpty()) {
+            return;
+        }
+        StringBuilder listaHtml = new StringBuilder("<ul style=\"font-family:monospace;font-size:15px;line-height:1.8;\">");
+        for (String codigo : codigos) {
+            listaHtml.append("<li>").append(esc(codigo)).append("</li>");
+        }
+        listaHtml.append("</ul>");
+
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Completaste la configuración inicial de autenticación multifactor (2FA TOTP). Guarda estos <strong>%d códigos de respaldo de un solo uso</strong> en un lugar seguro:</p>
+                <div style="margin:16px 0;padding:12px 20px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;">
+                  %s
+                </div>
+                <p style="font-size:13px;color:#4b5563;">Cada código solo puede utilizarse una vez para recuperar el acceso si pierdes tu app autenticadora.</p>
+                """.formatted(esc(resolverNombre(nombre)), codigos.size(), listaHtml.toString());
+
+        enviarHtml(
+                destinatario,
+                "Tus códigos de respaldo 2FA",
+                envolverPlantilla("Respaldo de autenticación multifactor", cuerpo),
+                false);
+    }
+
+    /**
+     * Envia una alerta de seguridad ante inicio de sesion, cierre forzado de sesion previa o reset 2FA.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarAlertaSeguridad(
+            String destinatario,
+            String nombre,
+            String tituloEvento,
+            String detalle,
+            ClientMetadata metadata,
+            LocalDateTime fecha) {
+        ClientMetadata meta = metadata != null ? metadata : ClientMetadata.desconocido();
+        LocalDateTime momento = fecha != null ? fecha : LocalDateTime.now(ZoneId.systemDefault());
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Detectamos la siguiente actividad de seguridad en tu cuenta:</p>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
+                  <tr><td style="padding:6px 0;color:#6b7280;">Evento:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Detalle:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">IP de origen:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Dispositivo:</td><td style="padding:6px 0;">%s</td></tr>
+                </table>
+                <p style="font-size:13px;color:#4b5563;">Si no reconoces esta actividad, cierra tus sesiones activas y contacta a soporte.</p>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(hasText(tituloEvento) ? tituloEvento : "Actividad de seguridad"),
+                esc(hasText(detalle) ? detalle : "Evento registrado en tu cuenta"),
+                esc(FECHA_FMT.format(momento)),
+                esc(meta.ipOrigen()),
+                esc(meta.userAgent()));
+
+        enviarHtml(
+                destinatario,
+                "Alerta de seguridad: " + limpiarHeader(hasText(tituloEvento) ? tituloEvento : "Actividad en tu cuenta"),
+                envolverPlantilla("Alerta de seguridad", cuerpo),
+                false);
+    }
+
+    /**
+     * Envia el comprobante de una compra o pago de servicio GestoPago confirmado como EXITOSA.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarComprobantePagoServicio(
+            String destinatario,
+            String nombre,
+            ComprobantePagoEmailData comprobante) {
+        if (comprobante == null) {
+            return;
+        }
+        LocalDateTime fechaOp = comprobante.fechaOperacion() != null
+                ? comprobante.fechaOperacion()
+                : LocalDateTime.now(ZoneId.systemDefault());
+        String cuentaEnmascarada = LogSanitizer.maskAccount(comprobante.numeroCuenta());
+        String referenciaOTel = hasText(comprobante.referencia())
+                ? comprobante.referencia()
+                : (hasText(comprobante.telefono()) ? comprobante.telefono() : "N/A");
+
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Tu pago de servicio / compra se procesó correctamente. Aquí tienes el detalle de tu comprobante:</p>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
+                  <tr><td style="padding:6px 0;color:#6b7280;">Folio UPC:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Servicio:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Producto:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Monto:</td><td style="padding:6px 0;"><strong>$%s</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Cuenta:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Referencia / Teléfono:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Autorización proveedor:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Folio proveedor:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
+                </table>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(valorO(comprobante.upc(), "N/A")),
+                esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
+                esc(valorO(comprobante.nombreProducto(), "Producto")),
+                esc(formatearMonto(comprobante.monto())),
+                esc(cuentaEnmascarada),
+                esc(referenciaOTel),
+                esc(valorO(comprobante.numAutorizacion(), "N/A")),
+                esc(valorO(comprobante.folioProveedor(), "N/A")),
+                esc(FECHA_FMT.format(fechaOp)));
+
+        enviarHtml(
+                destinatario,
+                "Comprobante de pago exitoso - UPC " + limpiarHeader(valorO(comprobante.upc(), "")),
+                envolverPlantilla("Comprobante de operación exitosa", cuerpo),
+                false);
+    }
+
+    /**
+     * Notifica al cliente cuando una compra o pago de servicio fue rechazada o no pudo aplicarse.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarNotificacionCompraRechazada(
+            String destinatario,
+            String nombre,
+            ComprobantePagoEmailData comprobante) {
+        if (comprobante == null) {
+            return;
+        }
+        LocalDateTime fechaOp = comprobante.fechaOperacion() != null
+                ? comprobante.fechaOperacion()
+                : LocalDateTime.now(ZoneId.systemDefault());
+        String cuentaEnmascarada = LogSanitizer.maskAccount(comprobante.numeroCuenta());
+        String referenciaOTel = hasText(comprobante.referencia())
+                ? comprobante.referencia()
+                : (hasText(comprobante.telefono()) ? comprobante.telefono() : "N/A");
+
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Te informamos que tu intento de pago o compra de servicio en tu cuenta terminación <strong>%s</strong> fue <strong>rechazado</strong>. No se aplicó ningún cargo definitivo:</p>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
+                  <tr><td style="padding:6px 0;color:#6b7280;">Folio UPC:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Servicio:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Producto:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Monto intentado:</td><td style="padding:6px 0;"><strong>$%s</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Cuenta:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Referencia / Teléfono:</td><td style="padding:6px 0;">%s</td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Estatus:</td><td style="padding:6px 0;"><strong style="color:#d32f2f;">RECHAZADA</strong></td></tr>
+                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
+                </table>
+                <p style="font-size:13px;color:#4b5563;">Puedes consultar el detalle en tu historial de operaciones dentro de la app.</p>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(cuentaEnmascarada),
+                esc(valorO(comprobante.upc(), "N/A")),
+                esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
+                esc(valorO(comprobante.nombreProducto(), "Producto")),
+                esc(formatearMonto(comprobante.monto())),
+                esc(cuentaEnmascarada),
+                esc(referenciaOTel),
+                esc(FECHA_FMT.format(fechaOp)));
+
+        enviarHtml(
+                destinatario,
+                "Notificación de operación rechazada - UPC " + limpiarHeader(valorO(comprobante.upc(), "")),
+                envolverPlantilla("Aviso de operación rechazada", cuerpo),
+                false);
+    }
+
+    /**
+     * Envia de forma sincrona una contraseña temporal autogenerada cuando un administrador restablece el acceso del cliente.
+     */
+    public void enviarPasswordTemporal(
+            String destinatario,
+            String nombre,
+            String passwordTemporal) {
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Un administrador generó una <strong>contraseña temporal</strong> para ayudarte a recuperar el acceso a tu cuenta:</p>
+                <div style="margin:20px 0;padding:16px;background:#f4f6f9;border-radius:8px;text-align:center;">
+                  <div style="font-size:12px;color:#555;margin-bottom:6px;">Contraseña temporal de acceso</div>
+                  <div style="font-size:22px;font-weight:700;letter-spacing:2px;font-family:monospace;color:#111827;">%s</div>
+                </div>
+                <p style="font-size:13px;color:#4b5563;">Tus sesiones anteriores fueron cerradas por seguridad. Inicia sesión con esta contraseña y cámbiala de inmediato desde <strong>Seguridad y Perfil → Cambiar contraseña</strong>.</p>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(passwordTemporal));
+
+        enviarHtml(
+                destinatario,
+                "Contraseña temporal de acceso - GestoPago",
+                envolverPlantilla("Restablecimiento de contraseña", cuerpo),
+                true);
+    }
+
+    /**
+     * Notifica al cliente que su solicitud de onboarding fue recibida y su cuenta quedo en revision.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarNotificacionOnboardingRecibido(
+            String destinatario,
+            String nombre,
+            String numeroCuenta,
+            BigDecimal saldoInicial) {
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Recibimos tu solicitud de registro correctamente. Tu cuenta de ahorro terminación <strong>%s</strong> quedó registrada con estatus <strong>PENDIENTE_REVISION</strong> y saldo inicial de <strong>$%s</strong>.</p>
+                <p style="font-size:13px;color:#4b5563;">Te notificaremos por este medio en cuanto un administrador concluya la revisión de tu cuenta.</p>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(LogSanitizer.maskAccount(numeroCuenta)),
+                esc(formatearMonto(saldoInicial)));
+
+        enviarHtml(
+                destinatario,
+                "Solicitud de onboarding recibida",
+                envolverPlantilla("Onboarding en revisión", cuerpo),
+                false);
+    }
+
+    /**
+     * Notifica al cliente el dictamen administrativo sobre el estatus de su cuenta bancaria.
+     */
+    @Async("mailTaskExecutor")
+    public void enviarNotificacionDictamenCuenta(
+            String destinatario,
+            String nombre,
+            String numeroCuenta,
+            EstatusCuenta nuevoEstatus,
+            String observacion) {
+        String estatusTexto = nuevoEstatus != null ? nuevoEstatus.name() : "ACTUALIZADA";
+        String obsTexto = hasText(observacion) ? observacion : "Sin observaciones adicionales";
+
+        String cuerpo = """
+                <p>Hola <strong>%s</strong>,</p>
+                <p>Te informamos que tu cuenta de ahorro terminación <strong>%s</strong> cambió al estatus: <strong>%s</strong>.</p>
+                <p><strong>Observación:</strong> %s</p>
+                """.formatted(
+                esc(resolverNombre(nombre)),
+                esc(LogSanitizer.maskAccount(numeroCuenta)),
+                esc(estatusTexto),
+                esc(obsTexto));
+
+        enviarHtml(
+                destinatario,
+                "Actualización de estatus de tu cuenta: " + limpiarHeader(estatusTexto),
+                envolverPlantilla("Dictamen de cuenta de ahorro", cuerpo),
+                false);
+    }
+
+    private MailTransport resolverTransporte() {
+        if (!mailEnabled) {
+            return MailTransport.NONE;
+        }
+        String modo = hasText(mailProvider) ? mailProvider.trim().toUpperCase(Locale.ROOT) : "AUTO";
+        return switch (modo) {
+            case "BREVO" -> brevoDisponible() ? MailTransport.BREVO : MailTransport.NONE;
+            case "RESEND" -> resendDisponible() ? MailTransport.RESEND : MailTransport.NONE;
+            case "SMTP" -> smtpEstaConfigurado() ? MailTransport.SMTP : MailTransport.NONE;
+            default -> {
+                if (brevoDisponible()) {
+                    yield MailTransport.BREVO;
+                }
+                if (resendDisponible()) {
+                    yield MailTransport.RESEND;
+                }
+                yield smtpEstaConfigurado() ? MailTransport.SMTP : MailTransport.NONE;
+            }
+        };
+    }
+
+    private boolean brevoDisponible() {
+        return hasText(brevoApiKey) && hasText(brevoApiUrl) && hasText(resolverFromEfectivo());
+    }
+
+    private boolean resendDisponible() {
+        return hasText(resendApiKey) && hasText(resendApiUrl) && hasText(resolverFromEfectivo());
+    }
+
+    private boolean smtpEstaConfigurado() {
+        return mailSenderProvider.getIfAvailable() != null
+                && hasText(smtpHost)
+                && hasText(smtpUsername)
+                && hasText(smtpPassword);
+    }
+
+    private String resolverFromEfectivo() {
+        if (hasText(mailFrom)) {
+            return mailFrom.trim();
+        }
+        return hasText(smtpUsername) ? smtpUsername.trim() : "";
+    }
+
+    private void enviarHtml(String destinatario, String asunto, String htmlBody, boolean lanzarSiFalla) {
+        if (!hasText(destinatario)) {
+            if (lanzarSiFalla) {
+                throw new ReglaNegocioException("El usuario no cuenta con un correo electronico valido para recibir el codigo OTP.");
+            }
+            return;
+        }
+        MailTransport transport = resolverTransporte();
+        switch (transport) {
+            case NONE -> {
+                if (lanzarSiFalla) {
+                    throw new ReglaNegocioException("El servicio de correo no esta configurado en el servidor.");
+                }
+                log.debug("Envio de correo omitido (transporte de correo no configurado o deshabilitado)");
+            }
+            case BREVO -> ejecutarEnvioHttps(transport, destinatario, asunto, htmlBody, lanzarSiFalla, this::enviarPorBrevo);
+            case RESEND -> ejecutarEnvioHttps(transport, destinatario, asunto, htmlBody, lanzarSiFalla, this::enviarPorResend);
+            case SMTP -> enviarPorSmtp(destinatario, asunto, htmlBody, lanzarSiFalla);
+        }
+    }
+
+    @FunctionalInterface
+    private interface HttpsMailSender {
+        void send(String destinatario, String asunto, String htmlBody)
+                throws IOException, InterruptedException, MessagingException;
+    }
+
+    private void ejecutarEnvioHttps(
+            MailTransport transport,
+            String destinatario,
+            String asunto,
+            String htmlBody,
+            boolean lanzarSiFalla,
+            HttpsMailSender sender) {
+        try {
+            sender.send(destinatario, asunto, htmlBody);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.warn("Envio de correo via HTTPS {} interrumpido", transport);
+            if (lanzarSiFalla) {
+                throw new ReglaNegocioException("No fue posible enviar el codigo de verificacion por correo electronico.");
+            }
+        } catch (IOException | MessagingException | IllegalArgumentException ex) {
+            log.warn("Error al enviar correo via HTTPS {} ({})", transport, ex.getClass().getSimpleName());
+            if (lanzarSiFalla) {
+                throw new ReglaNegocioException("No fue posible enviar el codigo de verificacion por correo electronico.");
+            }
+        }
+    }
+
+    private void enviarPorBrevo(String destinatario, String asunto, String htmlBody)
+            throws IOException, InterruptedException, MessagingException {
+        InternetAddress parsed = new InternetAddress(resolverFromEfectivo());
+        String senderEmail = parsed.getAddress();
+        if (!hasText(senderEmail)) {
+            throw new MessagingException("Remitente de correo invalido");
+        }
+        String senderName = hasText(parsed.getPersonal()) ? parsed.getPersonal().trim() : "ManoLocal";
+        Map<String, Object> payload = Map.of(
+                "sender", Map.of("name", senderName, "email", senderEmail),
+                "to", List.of(Map.of("email", destinatario.trim())),
+                "subject", limpiarHeader(asunto),
+                "htmlContent", htmlBody);
+        String json = objectMapper.writeValueAsString(payload);
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(brevoApiUrl.trim()))
+                .timeout(HTTP_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("api-key", brevoApiKey.trim())
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("Brevo HTTP " + response.statusCode());
+        }
+    }
+
+    private void enviarPorResend(String destinatario, String asunto, String htmlBody)
+            throws IOException, InterruptedException {
+        Map<String, Object> payload = Map.of(
+                "from", resolverFromEfectivo(),
+                "to", List.of(destinatario.trim()),
+                "subject", limpiarHeader(asunto),
+                "html", htmlBody);
+        String json = objectMapper.writeValueAsString(payload);
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(resendApiUrl.trim()))
+                .timeout(HTTP_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer " + resendApiKey.trim())
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("Resend HTTP " + response.statusCode());
+        }
+    }
+
+    private void enviarPorSmtp(String destinatario, String asunto, String htmlBody, boolean lanzarSiFalla) {
+        JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+        if (mailSender == null) {
+            if (lanzarSiFalla) {
+                throw new ReglaNegocioException("El cliente SMTP no esta disponible en el servidor.");
+            }
+            return;
+        }
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            helper.setFrom(new InternetAddress(resolverFromEfectivo()));
+            helper.setTo(destinatario.trim());
+            helper.setSubject(limpiarHeader(asunto));
+            helper.setText(htmlBody, true);
+            mailSender.send(message);
+        } catch (MailException | MessagingException ex) {
+            log.warn("Error al enviar correo electronico ({})", ex.getClass().getSimpleName());
+            if (lanzarSiFalla) {
+                throw new ReglaNegocioException("No fue posible enviar el codigo de verificacion por correo electronico.");
+            }
+        }
+    }
+
+    private String envolverPlantilla(String titulo, String contenidoHtml) {
+        return """
+                <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:24px;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;color:#1f2937;">
+                  <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#2563eb;font-weight:700;">%s</div>
+                  <h2 style="margin:8px 0 16px 0;font-size:20px;color:#111827;">%s</h2>
+                  %s
+                  <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0 12px 0;" />
+                  <div style="font-size:11px;color:#9ca3af;">Mensaje automático generado por el servidor. Por favor no respondas a este correo.</div>
+                </div>
+                """.formatted(esc(HEADER_BRAND), esc(titulo), contenidoHtml);
+    }
+
+    private static String resolverNombre(String nombre) {
+        return hasText(nombre) ? nombre.trim() : "Usuario";
+    }
+
+    private static String valorO(String valor, String fallback) {
+        return hasText(valor) ? valor.trim() : fallback;
+    }
+
+    private static String formatearMonto(BigDecimal monto) {
+        if (monto == null) {
+            return "0.00";
+        }
+        return monto.setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private static String esc(String valor) {
+        return valor == null ? "" : HtmlUtils.htmlEscape(valor);
+    }
+
+    private static String limpiarHeader(String valor) {
+        return valor == null ? "" : valor.replace("\r", " ").replace("\n", " ").trim();
+    }
+
+    private static boolean hasText(String valor) {
+        return valor != null && !valor.isBlank();
+    }
+}
