@@ -248,6 +248,28 @@ class EmailNotificationServiceTest {
                 "cliente@banco.com", "Juan", "1234567890", EstatusCuenta.ACTIVA, "Ok"));
     }
 
+    @Test
+    @DisplayName("BREVO_API_KEY, MAIL_PROVIDER y SMTP_FROM con comillas accidentales se normalizan y envian por Brevo HTTPS")
+    @SuppressWarnings("unchecked")
+    void brevoConComillas_seNormalizaYEnviaPorHttps() throws Exception {
+        ReflectionTestUtils.setField(service, "mailProvider", "\"BREVO\"");
+        ReflectionTestUtils.setField(service, "brevoApiKey", " \"xkeysib-quoted-123\" ");
+        ReflectionTestUtils.setField(service, "mailFrom", "\"GestoPago <remitente@gmail.com>\"");
+
+        HttpResponse<String> okResp = mock(HttpResponse.class);
+        when(okResp.statusCode()).thenReturn(201);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(okResp);
+
+        service.enviarCodigoOtpCorreo("cliente@banco.com", "Juan", "654321", 5L, "Login");
+
+        ArgumentCaptor<HttpRequest> reqCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).send(reqCaptor.capture(), any(HttpResponse.BodyHandler.class));
+        HttpRequest sent = reqCaptor.getValue();
+        assertEquals(URI.create("https://api.brevo.com/v3/smtp/email"), sent.uri());
+        assertEquals("xkeysib-quoted-123", sent.headers().firstValue("api-key").orElse(null));
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
     private String extraerTexto(MimeMessage msg) throws Exception {
         Object content = msg.getContent();
         if (content instanceof String str) {
