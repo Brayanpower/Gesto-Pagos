@@ -12,5 +12,7 @@ public interface CatalogoPaisRepository extends JpaRepository<CatalogoPais, Long
 
     Optional<CatalogoPais> findByNombre(String nombre);
 
+    Optional<CatalogoPais> findFirstByNombreIgnoreCase(String nombre);
+
     List<CatalogoPais> findByNombreContainingIgnoreCaseOrderByNombreAsc(String nombre);
 }

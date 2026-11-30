@@ -157,22 +157,14 @@ public class ClienteServiceImpl implements ClienteService {
 
         // 5. Paso 2: Persistir Domicilio vinculado (1:1)
         DomicilioDTO domDto = request.getDomicilio();
-        CatalogoColonia colonia = coloniaRepository.findById(domDto.getColoniaId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Colonia no encontrada con id: " + domDto.getColoniaId()));
-        CatalogoMunicipio municipio = municipioRepository.findById(domDto.getMunicipioId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Municipio no encontrado con id: " + domDto.getMunicipioId()));
-        CatalogoEstado estado = estadoRepository.findById(domDto.getEstadoId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Estado no encontrado con id: " + domDto.getEstadoId()));
-        CatalogoPais pais = paisRepository.findById(domDto.getPaisId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Pais no encontrado con id: " + domDto.getPaisId()));
-        validarJerarquiaDomicilio(colonia, municipio, estado, pais);
+        DomicilioCatalogos catalogos = resolverDomicilioCatalogos(domDto);
 
         DomicilioCliente domicilio = domicilioClienteMapper.toEntity(domDto);
         domicilio.setCliente(clienteGuardado);
-        domicilio.setColonia(colonia);
-        domicilio.setMunicipio(municipio);
-        domicilio.setEstado(estado);
-        domicilio.setPais(pais);
+        domicilio.setColonia(catalogos.colonia());
+        domicilio.setMunicipio(catalogos.municipio());
+        domicilio.setEstado(catalogos.estado());
+        domicilio.setPais(catalogos.pais());
 
         DomicilioCliente domicilioGuardado = domicilioClienteRepository.save(domicilio);
         clienteGuardado.setDomicilio(domicilioGuardado);
@@ -361,21 +353,13 @@ public class ClienteServiceImpl implements ClienteService {
         if (domDto == null || cliente.getDomicilio() == null) {
             return;
         }
-        CatalogoColonia colonia = coloniaRepository.findById(domDto.getColoniaId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Colonia no encontrada con id: " + domDto.getColoniaId()));
-        CatalogoMunicipio municipio = municipioRepository.findById(domDto.getMunicipioId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Municipio no encontrado con id: " + domDto.getMunicipioId()));
-        CatalogoEstado estado = estadoRepository.findById(domDto.getEstadoId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Estado no encontrado con id: " + domDto.getEstadoId()));
-        CatalogoPais pais = paisRepository.findById(domDto.getPaisId())
-                .orElseThrow(() -> new CatalogoNotFoundException("Pais no encontrado con id: " + domDto.getPaisId()));
-        validarJerarquiaDomicilio(colonia, municipio, estado, pais);
+        DomicilioCatalogos catalogos = resolverDomicilioCatalogos(domDto);
 
         domicilioClienteMapper.updateEntity(domDto, cliente.getDomicilio());
-        cliente.getDomicilio().setColonia(colonia);
-        cliente.getDomicilio().setMunicipio(municipio);
-        cliente.getDomicilio().setEstado(estado);
-        cliente.getDomicilio().setPais(pais);
+        cliente.getDomicilio().setColonia(catalogos.colonia());
+        cliente.getDomicilio().setMunicipio(catalogos.municipio());
+        cliente.getDomicilio().setEstado(catalogos.estado());
+        cliente.getDomicilio().setPais(catalogos.pais());
     }
 
     @Override
@@ -451,6 +435,90 @@ public class ClienteServiceImpl implements ClienteService {
         if (edad < 18) {
             throw new IllegalArgumentException("El cliente debe ser mayor de edad (minimo 18 anos). Edad calculada: " + edad + " anos");
         }
+    }
+
+    private DomicilioCatalogos resolverDomicilioCatalogos(DomicilioDTO domDto) {
+        if (domDto.getPaisId() != null
+                && domDto.getEstadoId() != null
+                && domDto.getMunicipioId() != null
+                && domDto.getColoniaId() != null) {
+            CatalogoColonia colonia = coloniaRepository.findById(domDto.getColoniaId())
+                    .orElseThrow(() -> new CatalogoNotFoundException("Colonia no encontrada con id: " + domDto.getColoniaId()));
+            CatalogoMunicipio municipio = municipioRepository.findById(domDto.getMunicipioId())
+                    .orElseThrow(() -> new CatalogoNotFoundException("Municipio no encontrado con id: " + domDto.getMunicipioId()));
+            CatalogoEstado estado = estadoRepository.findById(domDto.getEstadoId())
+                    .orElseThrow(() -> new CatalogoNotFoundException("Estado no encontrado con id: " + domDto.getEstadoId()));
+            CatalogoPais pais = paisRepository.findById(domDto.getPaisId())
+                    .orElseThrow(() -> new CatalogoNotFoundException("Pais no encontrado con id: " + domDto.getPaisId()));
+            validarJerarquiaDomicilio(colonia, municipio, estado, pais);
+            return new DomicilioCatalogos(pais, estado, municipio, colonia);
+        }
+
+        String estadoNombre = limpiarCatalogoTexto(domDto.getEstadoNombre());
+        String municipioNombre = limpiarCatalogoTexto(domDto.getMunicipioNombre());
+        String coloniaNombre = limpiarCatalogoTexto(domDto.getColoniaNombre());
+        if (estadoNombre == null || municipioNombre == null || coloniaNombre == null) {
+            throw new IllegalArgumentException(
+                    "Debe proporcionar los datos de domicilio (codigo postal, estado, municipio y colonia).");
+        }
+        String paisNombre = limpiarCatalogoTexto(domDto.getPaisNombre());
+        if (paisNombre == null) {
+            paisNombre = "México";
+        }
+
+        final String finalPaisNombre = paisNombre;
+        CatalogoPais pais = paisRepository.findFirstByNombreIgnoreCase(finalPaisNombre)
+                .orElseGet(() -> {
+                    CatalogoPais nuevo = new CatalogoPais();
+                    nuevo.setNombre(finalPaisNombre);
+                    return paisRepository.save(nuevo);
+                });
+
+        CatalogoEstado estado = estadoRepository.findFirstByEstadoIgnoreCaseAndCatalogoPaisId(estadoNombre, pais.getId())
+                .orElseGet(() -> {
+                    CatalogoEstado nuevo = new CatalogoEstado();
+                    nuevo.setEstado(estadoNombre);
+                    nuevo.setCatalogoPais(pais);
+                    return estadoRepository.save(nuevo);
+                });
+
+        CatalogoMunicipio municipio = municipioRepository
+                .findFirstByMunicipioIgnoreCaseAndCatalogoEstadoId(municipioNombre, estado.getId())
+                .orElseGet(() -> {
+                    CatalogoMunicipio nuevo = new CatalogoMunicipio();
+                    nuevo.setMunicipio(municipioNombre);
+                    nuevo.setCatalogoEstado(estado);
+                    return municipioRepository.save(nuevo);
+                });
+
+        CatalogoColonia colonia = coloniaRepository
+                .findFirstByColoniaIgnoreCaseAndCatalogoMunicipioId(coloniaNombre, municipio.getId())
+                .orElseGet(() -> {
+                    CatalogoColonia nuevo = new CatalogoColonia();
+                    nuevo.setColonia(coloniaNombre);
+                    nuevo.setCatalogoMunicipio(municipio);
+                    return coloniaRepository.save(nuevo);
+                });
+
+        return new DomicilioCatalogos(pais, estado, municipio, colonia);
+    }
+
+    private static String limpiarCatalogoTexto(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String clean = raw.trim();
+        if (clean.isEmpty()) {
+            return null;
+        }
+        return clean.length() > 100 ? clean.substring(0, 100) : clean;
+    }
+
+    private record DomicilioCatalogos(
+            CatalogoPais pais,
+            CatalogoEstado estado,
+            CatalogoMunicipio municipio,
+            CatalogoColonia colonia) {
     }
 
     private void validarJerarquiaDomicilio(
