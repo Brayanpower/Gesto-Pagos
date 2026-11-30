@@ -139,3 +139,7 @@ app.mail.resend.url=${RESEND_API_URL:https://api.resend.com/emails}
 # OTP por correo (alternativa/complemento a TOTP)
 app.auth.email-otp.expiration-minutes=${AUTH_EMAIL_OTP_MINUTES:5}
 app.auth.email-otp.cooldown-seconds=${AUTH_EMAIL_OTP_COOLDOWN_SECONDS:60}
+
+# API COPOMEX (Consulta de codigos postales de Mexico)
+app.copomex.base-url=${COPOMEX_BASE_URL:https://api.copomex.com/query}
+app.copomex.token=${COPOMEX_TOKEN:pruebas}

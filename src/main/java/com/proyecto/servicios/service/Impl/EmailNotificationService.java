@@ -6,6 +6,7 @@ import com.proyecto.servicios.exception.ReglaNegocioException;
 import com.proyecto.servicios.model.notificacion.ComprobantePagoEmailData;
 import com.proyecto.servicios.model.seguridad.ClientMetadata;
 import com.proyecto.servicios.security.LogSanitizer;
+import jakarta.annotation.PostConstruct;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
@@ -100,6 +101,13 @@ public class EmailNotificationService {
         this.mailSenderProvider = mailSenderProvider;
         this.httpClient = httpClient;
         this.objectMapper = objectMapper;
+    }
+
+    @PostConstruct
+    void logTransporteActivo() {
+        MailTransport transporte = resolverTransporte();
+        boolean tieneFrom = hasText(resolverFromEfectivo());
+        log.info("Servicio de correo inicializado: transporte={}, remitenteConfigurado={}", transporte, tieneFrom);
     }
 
     /**
@@ -392,7 +400,8 @@ public class EmailNotificationService {
         if (!mailEnabled) {
             return MailTransport.NONE;
         }
-        String modo = hasText(mailProvider) ? mailProvider.trim().toUpperCase(Locale.ROOT) : "AUTO";
+        String modoRaw = limpiarValorEnv(mailProvider);
+        String modo = hasText(modoRaw) ? modoRaw.toUpperCase(Locale.ROOT) : "AUTO";
         return switch (modo) {
             case "BREVO" -> brevoDisponible() ? MailTransport.BREVO : MailTransport.NONE;
             case "RESEND" -> resendDisponible() ? MailTransport.RESEND : MailTransport.NONE;
@@ -410,25 +419,31 @@ public class EmailNotificationService {
     }
 
     private boolean brevoDisponible() {
-        return hasText(brevoApiKey) && hasText(brevoApiUrl) && hasText(resolverFromEfectivo());
+        return hasText(limpiarValorEnv(brevoApiKey))
+                && hasText(limpiarValorEnv(brevoApiUrl))
+                && hasText(resolverFromEfectivo());
     }
 
     private boolean resendDisponible() {
-        return hasText(resendApiKey) && hasText(resendApiUrl) && hasText(resolverFromEfectivo());
+        return hasText(limpiarValorEnv(resendApiKey))
+                && hasText(limpiarValorEnv(resendApiUrl))
+                && hasText(resolverFromEfectivo());
     }
 
     private boolean smtpEstaConfigurado() {
         return mailSenderProvider.getIfAvailable() != null
-                && hasText(smtpHost)
-                && hasText(smtpUsername)
-                && hasText(smtpPassword);
+                && hasText(limpiarValorEnv(smtpHost))
+                && hasText(limpiarValorEnv(smtpUsername))
+                && hasText(limpiarValorEnv(smtpPassword));
     }
 
     private String resolverFromEfectivo() {
-        if (hasText(mailFrom)) {
-            return mailFrom.trim();
+        String cleanFrom = limpiarValorEnv(mailFrom);
+        if (hasText(cleanFrom)) {
+            return cleanFrom;
         }
-        return hasText(smtpUsername) ? smtpUsername.trim() : "";
+        String cleanUser = limpiarValorEnv(smtpUsername);
+        return hasText(cleanUser) ? cleanUser : "";
     }
 
     private void enviarHtml(String destinatario, String asunto, String htmlBody, boolean lanzarSiFalla) {
@@ -474,7 +489,10 @@ public class EmailNotificationService {
                 throw new ReglaNegocioException("No fue posible enviar el codigo de verificacion por correo electronico.");
             }
         } catch (IOException | MessagingException | IllegalArgumentException ex) {
-            log.warn("Error al enviar correo via HTTPS {} ({})", transport, ex.getClass().getSimpleName());
+            log.warn("Error al enviar correo via HTTPS {} ({}): {}",
+                    transport,
+                    ex.getClass().getSimpleName(),
+                    LogSanitizer.sanitize(ex.getMessage()));
             if (lanzarSiFalla) {
                 throw new ReglaNegocioException("No fue posible enviar el codigo de verificacion por correo electronico.");
             }
@@ -496,17 +514,17 @@ public class EmailNotificationService {
                 "htmlContent", htmlBody);
         String json = objectMapper.writeValueAsString(payload);
 
-        HttpRequest request = HttpRequest.newBuilder(URI.create(brevoApiUrl.trim()))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(limpiarValorEnv(brevoApiUrl)))
                 .timeout(HTTP_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .header("api-key", brevoApiKey.trim())
+                .header("api-key", limpiarValorEnv(brevoApiKey))
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
 
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IOException("Brevo HTTP " + response.statusCode());
+            throw new IOException("Brevo HTTP " + response.statusCode() + ": " + resumirErrorBody(response.body()));
         }
     }
 
@@ -519,17 +537,17 @@ public class EmailNotificationService {
                 "html", htmlBody);
         String json = objectMapper.writeValueAsString(payload);
 
-        HttpRequest request = HttpRequest.newBuilder(URI.create(resendApiUrl.trim()))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(limpiarValorEnv(resendApiUrl)))
                 .timeout(HTTP_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .header("Authorization", "Bearer " + resendApiKey.trim())
+                .header("Authorization", "Bearer " + limpiarValorEnv(resendApiKey))
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
 
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IOException("Resend HTTP " + response.statusCode());
+            throw new IOException("Resend HTTP " + response.statusCode() + ": " + resumirErrorBody(response.body()));
         }
     }
 
@@ -591,6 +609,27 @@ public class EmailNotificationService {
 
     private static String limpiarHeader(String valor) {
         return valor == null ? "" : valor.replace("\r", " ").replace("\n", " ").trim();
+    }
+
+    private static String limpiarValorEnv(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String value = raw.trim();
+        if (value.length() >= 2
+                && ((value.startsWith("\"") && value.endsWith("\""))
+                || (value.startsWith("'") && value.endsWith("'")))) {
+            value = value.substring(1, value.length() - 1).trim();
+        }
+        return value;
+    }
+
+    private static String resumirErrorBody(String body) {
+        if (!hasText(body)) {
+            return "sin detalle";
+        }
+        String sanitized = LogSanitizer.sanitize(body).trim();
+        return sanitized.length() > 200 ? sanitized.substring(0, 200) : sanitized;
     }
 
     private static boolean hasText(String valor) {
