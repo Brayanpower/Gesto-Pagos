@@ -150,6 +150,9 @@ class EmailNotificationServiceTest {
         assertFalse(body.contains("1234567890"));
         assertTrue(body.contains("AUT-777"));
         assertTrue(body.contains("$100.00"));
+        assertTrue(body.contains("Aclaraciones y Reclamaciones:"));
+        assertTrue(body.contains("800-000-0000"));
+        assertTrue(body.contains("soporte@mibanco.com"));
     }
 
     @Test

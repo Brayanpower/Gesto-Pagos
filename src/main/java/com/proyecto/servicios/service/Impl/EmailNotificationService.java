@@ -42,7 +42,7 @@ import java.util.Map;
 public class EmailNotificationService {
 
     private static final DateTimeFormatter FECHA_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
-    private static final String HEADER_BRAND = "ManoLocal · Sistema Bancario y GestoPago";
+    private static final String HEADER_BRAND = "GestoPago · Banca Digital";
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(10);
 
     private enum MailTransport {
@@ -126,14 +126,14 @@ public class EmailNotificationService {
         long vigencia = Math.max(1L, minutosVigencia);
 
         String cuerpo = """
-                <p>Hola <strong>%s</strong>,</p>
-                <p>Recibimos una solicitud para: <strong>%s</strong>.</p>
-                <div style="margin:20px 0;padding:16px;background:#f4f6f9;border-radius:8px;text-align:center;">
-                  <div style="font-size:12px;color:#555;margin-bottom:6px;">Tu código temporal de un solo uso</div>
-                  <div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">%s</div>
-                  <div style="font-size:12px;color:#6b7280;margin-top:8px;">Vigencia: %d minuto(s). No lo compartas con nadie.</div>
+                <p style="margin:0 0 12px 0;font-size:15px;color:#1c1f26;">Hola <strong>%s</strong>,</p>
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#4b5563;">Recibimos una solicitud para: <strong>%s</strong>.</p>
+                <div style="margin:20px 0;padding:20px;background:#fff5f7;border:1px solid #fecdd6;border-radius:10px;text-align:center;">
+                  <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.8px;color:#b8001f;font-weight:700;margin-bottom:8px;">Código de verificación de un solo uso</div>
+                  <div style="font-size:32px;font-weight:800;letter-spacing:8px;font-family:monospace;color:#1c1f26;">%s</div>
+                  <div style="font-size:12px;color:#6b7280;margin-top:10px;">Vigencia: <strong>%d minuto(s)</strong>. Nunca compartas este código con terceros.</div>
                 </div>
-                <p style="font-size:13px;color:#4b5563;">Si no realizaste esta solicitud, ignora este correo y cambia tu contraseña de inmediato.</p>
+                <p style="margin:0;font-size:13px;line-height:1.5;color:#4b5563;">Si no realizaste esta solicitud, ignora este correo y actualiza tu contraseña de inmediato desde tu perfil.</p>
                 """.formatted(nombreSeguro, propositoSeguro, otpSeguro, vigencia);
 
         enviarHtml(
@@ -187,16 +187,16 @@ public class EmailNotificationService {
         ClientMetadata meta = metadata != null ? metadata : ClientMetadata.desconocido();
         LocalDateTime momento = fecha != null ? fecha : LocalDateTime.now(ZoneId.systemDefault());
         String cuerpo = """
-                <p>Hola <strong>%s</strong>,</p>
-                <p>Detectamos la siguiente actividad de seguridad en tu cuenta:</p>
-                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
-                  <tr><td style="padding:6px 0;color:#6b7280;">Evento:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Detalle:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">IP de origen:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Dispositivo:</td><td style="padding:6px 0;">%s</td></tr>
+                <p style="margin:0 0 12px 0;font-size:15px;color:#1c1f26;">Hola <strong>%s</strong>,</p>
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#4b5563;">Detectamos la siguiente actividad de seguridad en tu cuenta:</p>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:13.5px;border:1px solid #e5e9f0;border-radius:8px;">
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:10px 12px;color:#6b7280;width:36%%;">Evento</td><td style="padding:10px 12px;color:#1c1f26;"><strong>%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:10px 12px;color:#6b7280;">Detalle</td><td style="padding:10px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:10px 12px;color:#6b7280;">Fecha y hora</td><td style="padding:10px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:10px 12px;color:#6b7280;">IP de origen</td><td style="padding:10px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr><td style="padding:10px 12px;color:#6b7280;">Dispositivo</td><td style="padding:10px 12px;color:#1c1f26;">%s</td></tr>
                 </table>
-                <p style="font-size:13px;color:#4b5563;">Si no reconoces esta actividad, cierra tus sesiones activas y contacta a soporte.</p>
+                <p style="margin:0;font-size:13px;line-height:1.5;color:#4b5563;">Si no reconoces esta actividad, cambia tu contraseña de inmediato y comunícate con Atención a Clientes.</p>
                 """.formatted(
                 esc(resolverNombre(nombre)),
                 esc(hasText(tituloEvento) ? tituloEvento : "Actividad de seguridad"),
@@ -232,21 +232,29 @@ public class EmailNotificationService {
                 : (hasText(comprobante.telefono()) ? comprobante.telefono() : "N/A");
 
         String cuerpo = """
-                <p>Hola <strong>%s</strong>,</p>
-                <p>Tu pago de servicio / compra se procesó correctamente. Aquí tienes el detalle de tu comprobante:</p>
-                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
-                  <tr><td style="padding:6px 0;color:#6b7280;">Folio UPC:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Servicio:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Producto:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Monto:</td><td style="padding:6px 0;"><strong>$%s</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Cuenta:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Referencia / Teléfono:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Autorización proveedor:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Folio proveedor:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
+                <p style="margin:0 0 12px 0;font-size:15px;color:#1c1f26;">Hola <strong>%s</strong>,</p>
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#4b5563;">Tu pago de servicio / compra se procesó correctamente. Aquí tienes el detalle de tu comprobante:</p>
+                <div style="margin:0 0 16px 0;padding:16px;background:#e7f6ee;border:1px solid #b7e4c7;border-radius:10px;text-align:center;">
+                  <span style="display:inline-block;padding:4px 10px;border-radius:12px;background:#0e8a4e;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.6px;">OPERACIÓN EXITOSA</span>
+                  <div style="font-size:28px;font-weight:800;color:#1c1f26;margin-top:8px;">$%s MXN</div>
+                  <div style="font-size:12.5px;color:#4b5563;margin-top:2px;">%s · %s</div>
+                </div>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:13.5px;border:1px solid #e5e9f0;">
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;width:42%%;">Folio UPC</td><td style="padding:9px 12px;color:#1c1f26;"><strong>%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Servicio</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Producto</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Monto</td><td style="padding:9px 12px;color:#1c1f26;"><strong>$%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Cuenta</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Referencia / Teléfono</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Autorización proveedor</td><td style="padding:9px 12px;color:#1c1f26;"><strong>%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Folio proveedor</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr><td style="padding:9px 12px;color:#6b7280;">Fecha y hora</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
                 </table>
                 """.formatted(
                 esc(resolverNombre(nombre)),
+                esc(formatearMonto(comprobante.monto())),
+                esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
+                esc(valorO(comprobante.nombreProducto(), "Producto")),
                 esc(valorO(comprobante.upc(), "N/A")),
                 esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
                 esc(valorO(comprobante.nombreProducto(), "Producto")),
@@ -284,22 +292,30 @@ public class EmailNotificationService {
                 : (hasText(comprobante.telefono()) ? comprobante.telefono() : "N/A");
 
         String cuerpo = """
-                <p>Hola <strong>%s</strong>,</p>
-                <p>Te informamos que tu intento de pago o compra de servicio en tu cuenta terminación <strong>%s</strong> fue <strong>rechazado</strong>. No se aplicó ningún cargo definitivo:</p>
-                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:14px;">
-                  <tr><td style="padding:6px 0;color:#6b7280;">Folio UPC:</td><td style="padding:6px 0;"><strong>%s</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Servicio:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Producto:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Monto intentado:</td><td style="padding:6px 0;"><strong>$%s</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Cuenta:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Referencia / Teléfono:</td><td style="padding:6px 0;">%s</td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Estatus:</td><td style="padding:6px 0;"><strong style="color:#d32f2f;">RECHAZADA</strong></td></tr>
-                  <tr><td style="padding:6px 0;color:#6b7280;">Fecha y hora:</td><td style="padding:6px 0;">%s</td></tr>
+                <p style="margin:0 0 12px 0;font-size:15px;color:#1c1f26;">Hola <strong>%s</strong>,</p>
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#4b5563;">Te informamos que tu intento de pago o compra de servicio en tu cuenta terminación <strong>%s</strong> fue <strong>rechazado</strong>. No se aplicó ningún cargo definitivo.</p>
+                <div style="margin:0 0 16px 0;padding:16px;background:#fdecec;border:1px solid #f5c2c7;border-radius:10px;text-align:center;">
+                  <span style="display:inline-block;padding:4px 10px;border-radius:12px;background:#d32f2f;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.6px;">RECHAZADA</span>
+                  <div style="font-size:26px;font-weight:800;color:#1c1f26;margin-top:8px;">$%s MXN</div>
+                  <div style="font-size:12.5px;color:#4b5563;margin-top:2px;">%s · %s</div>
+                </div>
+                <table style="width:100%%;border-collapse:collapse;margin:14px 0;font-size:13.5px;border:1px solid #e5e9f0;">
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;width:42%%;">Folio UPC</td><td style="padding:9px 12px;color:#1c1f26;"><strong>%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Servicio</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Producto</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Monto intentado</td><td style="padding:9px 12px;color:#1c1f26;"><strong>$%s</strong></td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Cuenta</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Referencia / Teléfono</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
+                  <tr style="border-bottom:1px solid #e5e9f0;"><td style="padding:9px 12px;color:#6b7280;">Estatus</td><td style="padding:9px 12px;"><strong style="color:#d32f2f;">RECHAZADA</strong></td></tr>
+                  <tr style="background:#f9fafb;"><td style="padding:9px 12px;color:#6b7280;">Fecha y hora</td><td style="padding:9px 12px;color:#1c1f26;">%s</td></tr>
                 </table>
-                <p style="font-size:13px;color:#4b5563;">Puedes consultar el detalle en tu historial de operaciones dentro de la app.</p>
+                <p style="margin:0;font-size:13px;color:#4b5563;">Puedes consultar el detalle en tu historial de operaciones dentro de la app.</p>
                 """.formatted(
                 esc(resolverNombre(nombre)),
                 esc(cuentaEnmascarada),
+                esc(formatearMonto(comprobante.monto())),
+                esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
+                esc(valorO(comprobante.nombreProducto(), "Producto")),
                 esc(valorO(comprobante.upc(), "N/A")),
                 esc(valorO(comprobante.nombreServicio(), "Servicio GestoPago")),
                 esc(valorO(comprobante.nombreProducto(), "Producto")),
@@ -323,13 +339,13 @@ public class EmailNotificationService {
             String nombre,
             String passwordTemporal) {
         String cuerpo = """
-                <p>Hola <strong>%s</strong>,</p>
-                <p>Un administrador generó una <strong>contraseña temporal</strong> para ayudarte a recuperar el acceso a tu cuenta:</p>
-                <div style="margin:20px 0;padding:16px;background:#f4f6f9;border-radius:8px;text-align:center;">
-                  <div style="font-size:12px;color:#555;margin-bottom:6px;">Contraseña temporal de acceso</div>
-                  <div style="font-size:22px;font-weight:700;letter-spacing:2px;font-family:monospace;color:#111827;">%s</div>
+                <p style="margin:0 0 12px 0;font-size:15px;color:#1c1f26;">Hola <strong>%s</strong>,</p>
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#4b5563;">Un administrador generó una <strong>contraseña temporal</strong> para ayudarte a recuperar el acceso a tu cuenta:</p>
+                <div style="margin:20px 0;padding:18px;background:#1c1f26;border-radius:10px;text-align:center;">
+                  <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:0.8px;color:#d1d5db;margin-bottom:8px;">Contraseña temporal de acceso</div>
+                  <div style="font-size:22px;font-weight:700;letter-spacing:2px;font-family:monospace;color:#ffffff;">%s</div>
                 </div>
-                <p style="font-size:13px;color:#4b5563;">Tus sesiones anteriores fueron cerradas por seguridad. Inicia sesión con esta contraseña y cámbiala de inmediato desde <strong>Seguridad y Perfil → Cambiar contraseña</strong>.</p>
+                <p style="margin:0;font-size:13px;line-height:1.5;color:#4b5563;">Tus sesiones anteriores fueron cerradas por seguridad. Inicia sesión con esta contraseña y cámbiala de inmediato desde <strong>Mi Perfil → Cambiar contraseña</strong>.</p>
                 """.formatted(
                 esc(resolverNombre(nombre)),
                 esc(passwordTemporal));
@@ -578,12 +594,31 @@ public class EmailNotificationService {
 
     private String envolverPlantilla(String titulo, String contenidoHtml) {
         return """
-                <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:24px;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;color:#1f2937;">
-                  <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#2563eb;font-weight:700;">%s</div>
-                  <h2 style="margin:8px 0 16px 0;font-size:20px;color:#111827;">%s</h2>
-                  %s
-                  <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0 12px 0;" />
-                  <div style="font-size:11px;color:#9ca3af;">Mensaje automático generado por el servidor. Por favor no respondas a este correo.</div>
+                <div style="background:#f4f6f9;padding:24px 12px;font-family:Arial,Helvetica,sans-serif;color:#1c1f26;">
+                  <table style="width:100%%;max-width:600px;margin:0 auto;border-collapse:collapse;background:#ffffff;border:1px solid #e5e9f0;border-radius:12px;overflow:hidden;">
+                    <tr>
+                      <td style="background:#1c1f26;border-top:4px solid #eb0029;padding:20px 24px;">
+                        <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#fda4af;font-weight:700;">%s</div>
+                        <h2 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;color:#ffffff;font-weight:800;">%s</h2>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style="padding:24px;">
+                        %s
+                        <div style="margin-top:24px;padding-top:16px;border-top:1px solid #e5e9f0;">
+                          <div style="font-size:13px;font-weight:700;color:#1c1f26;margin-bottom:6px;">Aclaraciones y Reclamaciones:</div>
+                          <p style="margin:0;font-size:12.5px;line-height:1.6;color:#6b7280;">
+                            Para cualquier duda, aclaración o reclamación sobre esta transacción, comuníquese a nuestra Línea de Atención a Clientes al <strong>800-000-0000</strong> o al correo <a href="mailto:soporte@mibanco.com" style="color:#eb0029;text-decoration:none;font-weight:600;">soporte@mibanco.com</a> dentro de los 30 días naturales posteriores a la fecha de emisión. Conserve este comprobante para cualquier trámite.
+                          </p>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style="background:#f9fafb;padding:12px 24px;border-top:1px solid #e5e9f0;font-size:11px;color:#9ca3af;text-align:center;">
+                        Mensaje automático generado por GestoPago Banca Digital. Por favor no respondas a este correo.
+                      </td>
+                    </tr>
+                  </table>
                 </div>
                 """.formatted(esc(HEADER_BRAND), esc(titulo), contenidoHtml);
     }
